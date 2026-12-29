@@ -1,0 +1,80 @@
+# Builds an unofficial SideStore IPA with SideSign PR #15 merged in.
+# Needs no secrets. Download the result from the run's "Artifacts" section.
+name: Build IPA (SideSign PR 15)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+
+jobs:
+  test-sidesign:
+    name: Run SideSign tests
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Test
+        working-directory: Dependencies/SideSign
+        run: swift test
+
+  build-ipa:
+    name: Build IPA
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - run: brew install ldid xcbeautify
+
+      - name: Set version
+        run: |
+          VERSION=$(python3 scripts/ci/workflow.py get-marketing-version)
+          VERSION=$(python3 scripts/ci/workflow.py compute-normalized \
+            "$VERSION" "${{ github.run_number }}" "$(git rev-parse --short HEAD)")
+          python3 scripts/ci/workflow.py set-marketing-version "$VERSION"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: python3 scripts/ci/workflow.py build
+
+      - name: Check the login fix is in the IPA
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa"
+          unzip -q SideStore.ipa -d "$RUNNER_TEMP/ipa"
+          APP="$RUNNER_TEMP/ipa/Payload/SideStore.app"
+          test -f "$APP/SideStore"
+          test -f "$APP/SideBackup.ipa"
+          for HEADER in X-Apple-I-Client-Bundle-Id X-Apple-Client-App-Name; do
+            grep -rqaF "$HEADER" "$APP" || { echo "::error::$HEADER is missing from the IPA"; exit 1; }
+            echo "Found $HEADER"
+          done
+          mv SideStore.ipa "SideStore-$VERSION.ipa"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SideStore-ipa
+          path: SideStore-*.ipa
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: build-logs
+          path: build/logs
+          if-no-files-found: ignore
